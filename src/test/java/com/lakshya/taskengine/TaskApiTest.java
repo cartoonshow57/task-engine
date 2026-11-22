@@ -68,6 +68,10 @@ class TaskApiTest {
                 .getResponseBody();
     }
 
+    private Integer savedPriority() {
+        return jdbc.sql("SELECT priority FROM tasks").query(Integer.class).single();
+    }
+
     @Test
     void createTaskReturns201AndSavesAPendingTask() {
         String body = client.post()
@@ -206,5 +210,54 @@ class TaskApiTest {
 
         assertThat(body).contains("delaySeconds");
         assertThat(repository.countByStatus()).isEmpty();
+    }
+
+    @Test
+    void priorityIsSavedWhenGiven() {
+        client.post()
+                .uri(url("/tasks"))
+                .contentType(MediaType.APPLICATION_JSON)
+                .body("{\"type\":\"send-email\",\"priority\":9}")
+                .exchange()
+                .expectStatus().isCreated();
+
+        assertThat(savedPriority()).isEqualTo(9);
+    }
+
+    @Test
+    void priorityDefaultsToFive() {
+        client.post()
+                .uri(url("/tasks"))
+                .contentType(MediaType.APPLICATION_JSON)
+                .body("{\"type\":\"send-email\"}")
+                .exchange()
+                .expectStatus().isCreated();
+
+        assertThat(savedPriority()).isEqualTo(5);
+    }
+
+    @Test
+    void aPriorityAboveNineIsRejected() {
+        String body = postExpectingBadRequest("{\"type\":\"send-email\",\"priority\":10}");
+
+        assertThat(body).contains("priority");
+        assertThat(repository.countByStatus()).isEmpty();
+    }
+
+    @Test
+    void aNegativePriorityIsRejected() {
+        String body = postExpectingBadRequest("{\"type\":\"send-email\",\"priority\":-1}");
+
+        assertThat(body).contains("priority");
+        assertThat(repository.countByStatus()).isEmpty();
+    }
+
+    @Test
+    void reusedKeyWithADifferentPriorityIsRejectedWith422() {
+        post("key-1", "{\"type\":\"send-email\",\"priority\":5}", 201);
+
+        String body = post("key-1", "{\"type\":\"send-email\",\"priority\":9}", 422);
+
+        assertThat(body).contains("different request");
     }
 }

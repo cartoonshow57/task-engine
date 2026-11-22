@@ -355,4 +355,59 @@ class TaskRepositoryTest {
 
         assertThat(repository.claimNext("worker-1", 30).orElseThrow().id()).isEqualTo(soon);
     }
+
+    @Test
+    void aHigherPriorityTaskIsClaimedFirst() {
+        repository.insert("bulk", "{}", 3, 0, 1, null);
+        long urgent = repository.insert("urgent", "{}", 3, 0, 9, null).id();
+
+        assertThat(repository.claimNext("worker-1", 30).orElseThrow().id()).isEqualTo(urgent);
+    }
+
+    @Test
+    void tasksOfTheSamePriorityRunOldestFirst() {
+        long first = repository.insert("a", "{}", 3, 0, 5, null).id();
+        repository.insert("b", "{}", 3, 0, 5, null);
+
+        assertThat(repository.claimNext("worker-1", 30).orElseThrow().id()).isEqualTo(first);
+    }
+
+    @Test
+    void anUrgentTaskThatIsNotDueYetDoesNotBlockDueTasks() {
+        repository.insert("urgent-later", "{}", 3, 60, 9, null);
+        long normal = repository.insert("normal-now", "{}", 3, 0, 5, null).id();
+
+        assertThat(repository.claimNext("worker-1", 30).orElseThrow().id()).isEqualTo(normal);
+    }
+
+    @Test
+    void aTaskWithoutAPriorityGetsTheDefault() {
+        long id = repository.insert("send-email", "{}", 3);
+
+        assertThat(repository.findById(id).orElseThrow().priority()).isEqualTo(TaskRepository.DEFAULT_PRIORITY);
+    }
+
+    @Test
+    void thePriorityIsSavedWithTheTask() {
+        long id = repository.insert("send-email", "{}", 3, 0, 8, null).id();
+
+        assertThat(repository.findById(id).orElseThrow().priority()).isEqualTo(8);
+    }
+
+    @Test
+    void aRetriedTaskKeepsItsPriority() {
+        long id = repository.insert("send-email", "{}", 3, 0, 9, null).id();
+        repository.claimNext("worker-1", 30);
+        repository.markFailed(id, "worker-1", "boom");
+
+        assertThat(repository.findById(id).orElseThrow().priority()).isEqualTo(9);
+    }
+
+    @Test
+    void aReusedKeyWithADifferentPriorityDoesNotMatch() {
+        long id = repository.insert("send-email", "{}", 3, 0, 9, "key-1").id();
+
+        assertThat(repository.matchesRequest(id, "send-email", "{}", 3, 9)).isTrue();
+        assertThat(repository.matchesRequest(id, "send-email", "{}", 3, 5)).isFalse();
+    }
 }

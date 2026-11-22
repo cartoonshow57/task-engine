@@ -38,6 +38,7 @@ public class TaskController {
             @Valid @RequestBody CreateTaskRequest request) {
         int maxAttempts = request.maxAttempts() != null ? request.maxAttempts() : 3;
         int delaySeconds = request.delaySeconds() != null ? request.delaySeconds() : 0;
+        int priority = request.priority() != null ? request.priority() : TaskRepository.DEFAULT_PRIORITY;
 
         String payloadJson = "{}";
         if (request.payload() != null && !request.payload().isNull()) {
@@ -48,7 +49,7 @@ public class TaskController {
         }
 
         if (idempotencyKey == null) {
-            long id = repository.insert(request.type(), payloadJson, maxAttempts, delaySeconds, null).id();
+            long id = repository.insert(request.type(), payloadJson, maxAttempts, delaySeconds, priority, null).id();
             return ResponseEntity.status(HttpStatus.CREATED).body(Map.of("id", id));
         }
 
@@ -60,12 +61,12 @@ public class TaskController {
                     "Idempotency-Key must be at most " + MAX_KEY_LENGTH + " characters");
         }
 
-        InsertResult result = repository.insert(request.type(), payloadJson, maxAttempts, delaySeconds,
+        InsertResult result = repository.insert(request.type(), payloadJson, maxAttempts, delaySeconds, priority,
                 idempotencyKey);
         if (result.created()) {
             return ResponseEntity.status(HttpStatus.CREATED).body(Map.of("id", result.id()));
         }
-        if (!repository.matchesRequest(result.id(), request.type(), payloadJson, maxAttempts)) {
+        if (!repository.matchesRequest(result.id(), request.type(), payloadJson, maxAttempts, priority)) {
             throw new ResponseStatusException(HttpStatusCode.valueOf(422),
                     "Idempotency-Key was already used for a different request");
         }

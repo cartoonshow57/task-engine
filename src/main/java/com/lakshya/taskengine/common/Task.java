@@ -1,6 +1,7 @@
 package com.lakshya.taskengine.common;
 
 import java.time.OffsetDateTime;
+
 import com.fasterxml.jackson.annotation.JsonRawValue;
 
 public record Task(
@@ -10,6 +11,7 @@ public record Task(
         TaskStatus status,
         int attempts,
         int maxAttempts,
+        int priority,
         OffsetDateTime runAt,
         String lockedBy,
         OffsetDateTime leaseExpiresAt,

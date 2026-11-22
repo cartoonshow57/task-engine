@@ -2,6 +2,8 @@ package com.lakshya.taskengine;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.time.OffsetDateTime;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -140,5 +142,17 @@ class TaskWorkerTest {
         Task task = repository.findById(id).orElseThrow();
         assertThat(task.status()).isEqualTo(TaskStatus.SUCCEEDED);
         assertThat(task.attempts()).isEqualTo(1);
+    }
+
+    @Test
+    void theWorkerTakesUrgentTasksFirst() {
+        repository.insert("bulk", "{}", 3, 0, 1, null);
+        repository.insert("normal", "{}", 3, 0, 5, null);
+        repository.insert("urgent", "{}", 3, 0, 9, null);
+        List<Integer> order = new ArrayList<>();
+
+        worker(task -> order.add(task.priority())).poll();
+
+        assertThat(order).containsExactly(9, 5, 1);
     }
 }

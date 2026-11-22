@@ -15,6 +15,7 @@ import org.springframework.stereotype.Repository;
 public class TaskRepository {
 
     private final JdbcClient jdbc;
+    public static final int DEFAULT_PRIORITY = 5;
 
     public TaskRepository(JdbcClient jdbc) {
         this.jdbc = jdbc;
@@ -30,10 +31,15 @@ public class TaskRepository {
 
     public InsertResult insert(String type, String payloadJson, int maxAttempts, int delaySeconds,
                                String idempotencyKey) {
+        return insert(type, payloadJson, maxAttempts, delaySeconds, DEFAULT_PRIORITY, idempotencyKey);
+    }
+
+    public InsertResult insert(String type, String payloadJson, int maxAttempts, int delaySeconds,
+                               int priority, String idempotencyKey) {
         Optional<Long> inserted = jdbc.sql("""
-                INSERT INTO tasks (type, payload, max_attempts, run_at, idempotency_key)
+                INSERT INTO tasks (type, payload, max_attempts, run_at, priority, idempotency_key)
                 VALUES (:type, CAST(:payload AS jsonb), :maxAttempts,
-                        now() + (:delaySeconds * interval '1 second'), :key)
+                        now() + (:delaySeconds * interval '1 second'), :priority, :key)
                 ON CONFLICT (idempotency_key) DO NOTHING
                 RETURNING id
                 """)
@@ -41,6 +47,7 @@ public class TaskRepository {
                 .param("payload", payloadJson)
                 .param("maxAttempts", maxAttempts)
                 .param("delaySeconds", delaySeconds)
+                .param("priority", priority)
                 .param("key", idempotencyKey, Types.VARCHAR)
                 .query(Long.class)
                 .optional();
@@ -57,15 +64,20 @@ public class TaskRepository {
     public record InsertResult(long id, boolean created) {}
 
     public boolean matchesRequest(long id, String type, String payloadJson, int maxAttempts) {
+        return matchesRequest(id, type, payloadJson, maxAttempts, DEFAULT_PRIORITY);
+    }
+
+    public boolean matchesRequest(long id, String type, String payloadJson, int maxAttempts, int priority) {
         return jdbc.sql("""
                 SELECT count(*) FROM tasks
                 WHERE id = :id AND type = :type AND payload = CAST(:payload AS jsonb)
-                  AND max_attempts = :maxAttempts
+                  AND max_attempts = :maxAttempts AND priority = :priority
                 """)
                 .param("id", id)
                 .param("type", type)
                 .param("payload", payloadJson)
                 .param("maxAttempts", maxAttempts)
+                .param("priority", priority)
                 .query(Long.class)
                 .single() > 0;
     }
@@ -88,7 +100,7 @@ public class TaskRepository {
                 WHERE id = (
                     SELECT id FROM tasks
                     WHERE status = 'PENDING' AND run_at <= now()
-                    ORDER BY run_at
+                    ORDER BY priority DESC, run_at
                     LIMIT 1
                     FOR UPDATE SKIP LOCKED
                 )
@@ -176,6 +188,7 @@ public class TaskRepository {
                 TaskStatus.valueOf(rs.getString("status")),
                 rs.getInt("attempts"),
                 rs.getInt("max_attempts"),
+                rs.getInt("priority"),
                 rs.getObject("run_at", OffsetDateTime.class),
                 rs.getString("locked_by"),
                 rs.getObject("lease_expires_at", OffsetDateTime.class),
