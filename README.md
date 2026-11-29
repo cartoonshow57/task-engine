@@ -16,6 +16,7 @@ Built with Java 25, Spring Boot, PostgreSQL, Flyway, and Testcontainers.
 - **Tested.** Automated tests run against a real PostgreSQL in Docker, including eight workers racing for 200 tasks, and the build runs on every push with GitHub Actions.
 - **Idempotency keys.** A client can send an `Idempotency-Key` header, so retrying a request after a timeout returns the original task instead of creating a duplicate. A unique index in PostgreSQL enforces this, even when retries arrive at the same instant.
 - **Delayed tasks.** A task can carry `delaySeconds` (up to 30 days) to run later. Workers skip it until it is due, with the same mechanism that holds back retries.
+- **Priorities.** A task can carry a `priority` from 0 to 9. Higher priorities are claimed first, and tasks of equal priority run oldest first.
 
 
 ## Architecture
@@ -89,7 +90,7 @@ java -jar target/task-engine-0.0.1-SNAPSHOT.jar --server.port=8081
 
 | Request | Body | Response |
 |---|---|---|
-| `POST /tasks` | `type` (required), `maxAttempts` (optional, at least 1, default 3), `payload` (optional JSON object), `delaySeconds` (optional, 0 to 2,592,000, default 0). Optional header `Idempotency-Key` (up to 200 characters). | `201` with `{"id": 1}` for a new task. `200` with the original id if the same key and request were already seen. `422` if the key was used for a different request. `400` with the reason if the request is invalid. |
+| `POST /tasks` | `type` (required), `maxAttempts` (optional, at least 1, default 3), `payload` (optional JSON object), `delaySeconds` (optional, 0 to 2,592,000, default 0), `priority` (optional, 0 to 9, default 5, higher runs first). Optional header `Idempotency-Key` (up to 200 characters). | `201` with `{"id": 1}` for a new task. `200` with the original id if the same key and request were already seen. `422` if the key was used for a different request. `400` with the reason if the request is invalid. |
 | `GET /tasks/{id}` | none | `200` with the task, including its status, attempts, and payload. `404` if there is no such task. |
 | `GET /actuator/health` | none | `200` with a status of `UP` while the app is healthy. |
 
@@ -170,6 +171,21 @@ What the numbers show:
 These are laptop numbers for tasks that do nothing. They show how the engine behaves, not what a production deployment would reach.
 
 
+### Claim cost with priorities and delayed tasks
+
+`scripts/index-check.sql` runs `EXPLAIN ANALYZE` on the claim query against three table shapes:
+
+| Table contents | Index used | Pages read | Execution time |
+|---|---|---|---|
+| 20,000 due tasks, mixed priorities | `idx_tasks_claimable`, no sort | 4 | 0.085 ms |
+| 20,000 urgent tasks not due for an hour (identical timestamps), plus 20,000 due | same | 20 | 0.117 ms |
+| 100,000 urgent tasks not due for an hour (different timestamps), plus 20,000 due | same | 389 | 4.35 ms |
+
+The index is sorted by priority first, so not-yet-due tasks with a higher priority than every due task sit in front of the due ones, and each claim has to walk past them. The cost grows with their number: 4.35 ms at 100,000. The second row looks cheaper only because identical timestamps share one compressed index entry, so it understates the cost. Waiting tasks with a lower priority than the due ones cost nothing. Polls where nothing at all is due were not measured.
+
+A fix would separate "scheduled" from "ready": a flag set by a promotion job once a task is due, and an index that covers only ready tasks. That costs an extra write for each delayed task and up to a second of delay, so it is not built.
+
+
 ## Metrics
 
 The app reports metrics through Spring Boot Actuator and Micrometer at `/actuator/metrics`. Spring provides the JVM, database connection pool, and web request metrics. The engine adds its own:
@@ -197,7 +213,7 @@ src/main/java/com/lakshya/taskengine/
   common/   Task, TaskStatus, TaskRepository, EngineMetrics, QueueDepthMetrics
   worker/   TaskWorker, TaskHandler, DemoTaskHandler, LeaseRecoveryJob
 src/main/resources/db/migration/
-            V1__create_tasks_table.sql, V2__add_idempotency_key.sql
+            V1__create_tasks_table.sql, V2__add_idempotency_key.sql, V3__add_priority.sql
 src/test/java/com/lakshya/taskengine/
             TaskRepositoryTest, TaskApiTest, TaskWorkerTest, TestcontainersConfiguration
             common/EngineMetricsTest
@@ -217,3 +233,4 @@ scripts/metrics.sh
 - **Retries have no jitter.** At scale, tasks that fail together would retry together.
 - **Polling.** Workers ask for work once a second. At larger scale, I would look at `LISTEN`/`NOTIFY` or a message broker, and at separate queues for different task types.
 - **No cancelling or rescheduling.** A task can't be cancelled or moved after it has been submitted, and there are no recurring tasks.
+- **Claim cost grows with the number of scheduled tasks.** Not-yet-due tasks with a higher priority than the due ones are walked past on every claim (4.35 ms at 100,000). A ready flag and a promotion job would remove this.
